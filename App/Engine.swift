@@ -204,7 +204,7 @@ actor LlamaCore {
             sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
             llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20))
             // Qwen3.5 non-thinking recommendation: presence penalty 1.5.
-            llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.0, 0.0, 1.5))
+            llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.0, 0.0, 1.5))
             llama_sampler_chain_add(sampler, llama_sampler_init_top_p(Float(settings.topP), 1))
             llama_sampler_chain_add(sampler, llama_sampler_init_temp(Float(settings.temperature)))
             llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
