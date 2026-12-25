@@ -4,7 +4,7 @@ import llama
 
 struct GenerationStats {
     var finalText: String
-    var thinkingText: String = 
+    var thinkingText: String = ""
     var interrupted: Bool
     var warning: String?
     var generatedTokens: Int
