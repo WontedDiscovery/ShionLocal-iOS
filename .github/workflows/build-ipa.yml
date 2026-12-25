@@ -80,7 +80,7 @@ jobs:
           set -uo pipefail
           xcrun swiftc -O -swift-version 5 \
             App/ChatTemplate.swift App/Persona.swift App/Models.swift \
-            App/ModelCatalog.swift App/Store.swift App/ModelManager.swift \
+            App/ModelCatalog.swift App/Store.swift App/ModelFileVerifier.swift \
             Tests/main.swift -o /tmp/shion-tests 2>&1 | tee /tmp/unittests.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -eq 0 ]; then
@@ -88,11 +88,14 @@ jobs:
             STATUS=${PIPESTATUS[0]}
           fi
           if [ "$STATUS" -ne 0 ]; then
+            {
+              echo '## Unit test failure log'
+              echo '```'
+              tail -n 80 /tmp/unittests.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
             grep -E "error:|FAIL|Fatal|Crash|assert" /tmp/unittests.log | head -n 60 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
-            done
-            tail -n 40 /tmp/unittests.log | while IFS= read -r line; do
-              echo "::error::TAIL ${line//%/%25}"
             done
             exit "$STATUS"
           fi
@@ -144,6 +147,7 @@ jobs:
           SWIFT_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$SWIFT_STATUS" -ne 0 ]; then
+            { echo '## Device swiftc failure log'; echo '```'; tail -n 80 /tmp/swiftc.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             grep -E "error:|Undefined symbols|ld: " /tmp/swiftc.log | head -n 60 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
@@ -225,6 +229,7 @@ jobs:
           SIM_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$SIM_STATUS" -ne 0 ]; then
+            { echo '## Simulator swiftc failure log'; echo '```'; tail -n 80 /tmp/sim-swiftc.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             grep -E "error:|Undefined symbols|ld: " /tmp/sim-swiftc.log | head -n 60 | while IFS= read -r line; do
               echo "::error::${line//%/%25}"
             done
