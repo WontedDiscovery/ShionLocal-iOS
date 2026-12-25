@@ -43,10 +43,15 @@ enum AttachmentLogic {
     static func decodeText(_ data: Data) -> String? {
         guard !data.isEmpty else { return nil }
         // Binary guard: NUL bytes outside a UTF-16 pattern.
-        let sample = data.prefix(4096)
+        let sample = [UInt8](data.prefix(4096))
         let nulCount = sample.filter { $0 == 0 }.count
+        // UTF-16 without BOM: NULs sit almost exclusively on one side
+        // of each byte pair (odd positions for LE ASCII, even for BE).
+        let pairs = max(1, sample.count / 2)
+        let oddNuls = stride(from: 1, to: sample.count, by: 2).filter { sample[$0] == 0 }.count
+        let evenNuls = stride(from: 0, to: sample.count, by: 2).filter { sample[$0] == 0 }.count
         let looksUTF16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
-            || (nulCount > sample.count / 8)
+            || (sample.count >= 4 && (oddNuls > pairs * 3 / 4 || evenNuls > pairs * 3 / 4))
         if nulCount > 0 && !looksUTF16 { return nil }
         if let s = String(data: data, encoding: .utf8) { return s }
         if let s = String(data: data, encoding: .utf16) { return s }
