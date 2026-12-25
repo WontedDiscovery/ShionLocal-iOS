@@ -16,6 +16,7 @@ enum EngineError: LocalizedError {
     case promptTooLong
     case decodeFailed(Int32)
     case tokenizeFailed
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +30,8 @@ enum EngineError: LocalizedError {
             return "生成中斷（llama_process 回傳 \(code)）"
         case .tokenizeFailed:
             return "文字編碼失敗"
+        case .busy:
+            return "我還在忙上一句，請等我說完"
         }
     }
 }
@@ -102,7 +105,7 @@ actor LlamaCore {
         ctxParams.n_threads = Int32(max(1, min(4, processors - 2)))
         ctxParams.n_threads_batch = Int32(max(1, min(6, processors)))
         if settings.quantizeKVCache {
-            ctxParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
+            ctxParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
             ctxParams.type_k = GGML_TYPE_Q8_0
             ctxParams.type_v = GGML_TYPE_Q8_0
         } else {
@@ -200,6 +203,8 @@ actor LlamaCore {
         } else {
             sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
             llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20))
+            // Qwen3.5 non-thinking recommendation: presence penalty 1.5.
+            llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.0, 0.0, 1.5))
             llama_sampler_chain_add(sampler, llama_sampler_init_top_p(Float(settings.topP), 1))
             llama_sampler_chain_add(sampler, llama_sampler_init_temp(Float(settings.temperature)))
             llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
@@ -266,7 +271,16 @@ actor LlamaCore {
             llama_batch_ext_set_output_logits(batch, idx, true)
             position += 1
             let result = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch)
-            if result != 0 { throw EngineError.decodeFailed(result) }
+            if result != 0 {
+                // Keep whatever was already streamed instead of throwing
+                // the partial reply away.
+                if generated > 0 {
+                    interrupted = true
+                    warning = "生成中斷了（llama_process 回傳 \(result)），先保留寫到一半的回覆。"
+                    break
+                }
+                throw EngineError.decodeFailed(result)
+            }
         }
 
         if !pendingBytes.isEmpty {
@@ -321,6 +335,10 @@ actor LlamaCore {
 final class EngineController {
     private(set) var statusText = "模型尚未載入"
     private(set) var isGenerating = false
+    private(set) var isLoadingModel = false
+    /// True from the moment a send starts (including model load) until
+    /// generation finishes; the UI guards sending on this.
+    var isBusy: Bool { isGenerating || isLoadingModel }
     private(set) var isModelLoaded = false
     private(set) var loadedModelFileName: String?
     private(set) var tokensPerSecond: Double = 0
@@ -338,6 +356,10 @@ final class EngineController {
         settings: AppSettings,
         onPartial: @MainActor (String) -> Void
     ) async throws -> GenerationStats {
+        guard !isBusy else { throw EngineError.busy }
+        isLoadingModel = true
+        cancelFlag.reset()
+        defer { isLoadingModel = false }
         let key = "\(model.fileName)|\(settings.contextLength)|\(settings.quantizeKVCache)"
         if loadedKey != key || !isModelLoaded {
             if let warning = DeviceDiagnostics.loadWarning(modelBytes: model.byteCount) {
@@ -345,13 +367,22 @@ final class EngineController {
             } else {
                 statusText = "載入模型中…"
             }
-            try await core.load(path: model.url.path, key: key, settings: settings)
+            do {
+                try await core.load(path: model.url.path, key: key, settings: settings)
+            } catch {
+                // Core already unloaded any previous model; do not leave
+                // stale "loaded" state behind.
+                loadedKey = nil
+                loadedModelFileName = nil
+                isModelLoaded = false
+                statusText = "模型載入失敗"
+                throw error
+            }
             loadedKey = key
             loadedModelFileName = model.fileName
             isModelLoaded = true
         }
 
-        cancelFlag.reset()
         isGenerating = true
         tokensPerSecond = 0
         statusText = "汐音正在想…"
@@ -360,7 +391,7 @@ final class EngineController {
             statusText = isModelLoaded ? "模型已載入：\(model.displayName)" : "模型尚未載入"
         }
 
-        let (stream, continuation) = AsyncStream<String>.makeStream()
+        let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let core = self.core
         let cancelFlag = self.cancelFlag
         let generationTask = Task.detached {

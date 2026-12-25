@@ -99,18 +99,28 @@ final class AppStore {
         saveConversations()
     }
 
-    /// Update the last assistant message in place (streaming), persisting
-    /// each step so a background kill never loses the partial reply.
-    func updateLastAssistantMessage(text: String, interrupted: Bool) {
-        guard var conversation = currentConversation,
-              let index = conversation.messages.lastIndex(where: { $0.role == .assistant })
+    /// Update one assistant message in place (streaming), addressed by
+    /// conversation + message id so switching chats mid-generation can
+    /// never write the reply into the wrong conversation. Persists at
+    /// most once a second while streaming (plus on the final update) so
+    /// a background kill loses at most a moment of text.
+    private var lastStreamingSave = Date.distantPast
+    func updateAssistantMessage(conversationID: UUID, messageID: UUID,
+                                text: String, interrupted: Bool, final: Bool = false) {
+        guard let cIndex = conversations.firstIndex(where: { $0.id == conversationID }),
+              let mIndex = conversations[cIndex].messages.firstIndex(where: { $0.id == messageID })
         else { return }
-        conversation.messages[index].text = text
-        conversation.messages[index].interrupted = interrupted
-        conversation.updatedAt = Date()
-        currentConversation = conversation
-        saveConversations()
+        conversations[cIndex].messages[mIndex].text = text
+        conversations[cIndex].messages[mIndex].interrupted = interrupted
+        conversations[cIndex].updatedAt = Date()
+        if final || Date().timeIntervalSince(lastStreamingSave) > 1 {
+            lastStreamingSave = Date()
+            saveConversations()
+        }
     }
+
+    /// Flush any throttled streaming state (call on backgrounding).
+    func flushConversations() { saveConversations() }
 
     // MARK: - Memory notes
 

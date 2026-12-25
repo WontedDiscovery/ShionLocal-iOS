@@ -59,9 +59,12 @@ struct ChatView: View {
                 HistoryView()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background && engine.isGenerating {
-                    engine.stopGeneration()
-                    bannerMessage = "切到背景了，我先停下來，剛剛寫到一半的回覆已經保存好。"
+                if phase == .background {
+                    store.flushConversations()
+                    if engine.isBusy {
+                        engine.stopGeneration()
+                        bannerMessage = "切到背景了，我先停下來，剛剛寫到一半的回覆已經保存好。"
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -189,7 +192,7 @@ struct ChatView: View {
                 .submitLabel(.send)
                 .onSubmit { send() }
 
-            if engine.isGenerating {
+            if engine.isBusy {
                 Button {
                     engine.stopGeneration()
                 } label: {
@@ -216,14 +219,14 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !engine.isGenerating
+        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !engine.isBusy
     }
 
     // MARK: - Sending
 
     private func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !engine.isGenerating else { return }
+        guard !text.isEmpty, !engine.isBusy else { return }
         guard let model = selectedModel else {
             bannerMessage = "還沒有模型喔，先到「模型」頁下載，我才能回話。"
             selectedTab = .models
@@ -231,8 +234,10 @@ struct ChatView: View {
         }
         input = ""
         bannerMessage = nil
+        guard let conversationID = store.currentConversationID else { return }
+        let assistantMessage = ChatMessage(role: .assistant, text: "")
         store.appendMessage(ChatMessage(role: .user, text: text))
-        store.appendMessage(ChatMessage(role: .assistant, text: ""))
+        store.appendMessage(assistantMessage)
 
         let notes = MemorySelector.select(notes: store.memoryNotes, for: text)
         let system = Persona.systemPrompt(careLevel: store.settings.careLevel, memoryNotes: notes)
@@ -252,16 +257,24 @@ struct ChatView: View {
                     messages: promptMessages,
                     settings: settings
                 ) { partial in
-                    store.updateLastAssistantMessage(text: partial, interrupted: false)
+                    store.updateAssistantMessage(conversationID: conversationID,
+                                                 messageID: assistantMessage.id,
+                                                 text: partial, interrupted: false)
                 }
-                store.updateLastAssistantMessage(text: stats.finalText, interrupted: stats.interrupted)
+                store.updateAssistantMessage(
+                    conversationID: conversationID,
+                    messageID: assistantMessage.id,
+                    text: stats.finalText.isEmpty ? "嗯……我一時想不到怎麼說，你再跟我說一次好嗎？" : stats.finalText,
+                    interrupted: stats.interrupted, final: true)
                 if let warning = stats.warning {
                     bannerMessage = warning
                 }
             } catch {
-                store.updateLastAssistantMessage(
+                store.updateAssistantMessage(
+                    conversationID: conversationID,
+                    messageID: assistantMessage.id,
                     text: "嗯……我剛剛沒能把話說完（\(error.localizedDescription)）。請再傳一次，或到「設定」看診斷資訊。",
-                    interrupted: true
+                    interrupted: true, final: true
                 )
             }
         }
@@ -326,8 +339,9 @@ struct HistoryView: View {
                     }
                 }
                 .onDelete { offsets in
-                    for index in offsets {
-                        store.deleteConversation(store.sortedConversations[index].id)
+                    let snapshot = store.sortedConversations
+                    for index in offsets where snapshot.indices.contains(index) {
+                        store.deleteConversation(snapshot[index].id)
                     }
                 }
             }

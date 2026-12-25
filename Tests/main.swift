@@ -170,8 +170,10 @@ MainActor.assumeIsolated {
     let fresh = store.newConversation()
     checkEqual(store.conversations.count, convoCount + 1, "new conversation created")
     store.appendMessage(ChatMessage(role: .user, text: "你好"))
-    store.appendMessage(ChatMessage(role: .assistant, text: ""))
-    store.updateLastAssistantMessage(text: "你好呀", interrupted: false)
+    let placeholder = ChatMessage(role: .assistant, text: "")
+    store.appendMessage(placeholder)
+    store.updateAssistantMessage(conversationID: fresh.id, messageID: placeholder.id,
+                                 text: "你好呀", interrupted: false, final: true)
     checkEqual(store.currentConversation?.messages.last?.text, "你好呀", "streaming update lands")
     store.deleteConversation(fresh.id)
     checkEqual(store.conversations.count, convoCount, "conversation deleted")

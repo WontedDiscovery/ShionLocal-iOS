@@ -65,6 +65,7 @@ enum ChatTemplate {
 /// text, even when the tags arrive split across tokens. Text outside think
 /// blocks is passed through as soon as it is known not to be part of a tag.
 struct ThinkStripper {
+    init() {}
     private var buffer = ""
     private var inThink = false
     /// Newlines still to drop right after a </think> close (the blank line

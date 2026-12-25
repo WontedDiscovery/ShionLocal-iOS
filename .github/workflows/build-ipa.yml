@@ -119,6 +119,7 @@ jobs:
             "167:AppIcon83.5x83.5@2x.png" \
             "152:AppIcon76x76@2x.png" \
             "120:AppIcon60x60@2x.png" \
+            "120:AppIcon40x40@3x.png" \
             "87:AppIcon29x29@3x.png" \
             "80:AppIcon40x40@2x.png" \
             "76:AppIcon76x76@1x.png" \
@@ -164,7 +165,7 @@ jobs:
           fi
           chmod +x "$APP_DIR/ShionLocal"
           cp App/Info.plist "$APP_DIR/Info.plist"
-          xcrun ibtool --compile "$APP_DIR/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
+          xcrun ibtool --sdk iphoneos --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --compile "$APP_DIR/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
           cp build/icons/*.png "$APP_DIR/"
           cp -R "$DEVICE_FW_DIR/llama.framework" "$APP_DIR/Frameworks/"
           ls -lh "$APP_DIR" "$APP_DIR/Frameworks/llama.framework"
@@ -246,7 +247,7 @@ jobs:
           fi
           chmod +x "$SIM_APP/ShionLocal"
           cp App/Info.plist "$SIM_APP/Info.plist"
-          xcrun ibtool --compile "$SIM_APP/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
+          xcrun ibtool --sdk iphonesimulator --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --compile "$SIM_APP/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
           cp build/icons/*.png "$SIM_APP/"
           cp -R "$SIM_FW_DIR/llama.framework" "$SIM_APP/Frameworks/"
           BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SIM_APP/Info.plist")"
@@ -371,7 +372,7 @@ jobs:
             exit 1
           fi
           cat "$RESULT_FILE"
-          grep -q "^OK tokens=" "$RESULT_FILE"
+          grep -Eq "^OK tokens=[1-9][0-9]* partials=[1-9]" "$RESULT_FILE"
           echo "tiny inference pipeline verified"
           ls -lh screenshot-*.png
 

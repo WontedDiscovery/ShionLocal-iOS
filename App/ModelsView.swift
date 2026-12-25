@@ -32,9 +32,21 @@ struct ModelsView: View {
                     Button {
                         showImporter = true
                     } label: {
-                        Label("從「檔案」匯入 .gguf", systemImage: "folder")
+                        if modelManager.isImporting {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("匯入中…")
+                            }
                             .frame(minHeight: 44)
+                        } else {
+                            Label("從「檔案」匯入 .gguf", systemImage: "folder")
+                                .frame(minHeight: 44)
+                        }
                     }
+                    .disabled(modelManager.isImporting)
+                    Text("匯入的模型建議用 Qwen3.5／ChatML 格式，其他格式的回覆品質可能不佳。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("儲存空間") {
@@ -51,11 +63,15 @@ struct ModelsView: View {
             ) { result in
                 switch result {
                 case .success(let url):
-                    if let imported = modelManager.importModel(from: url) {
-                        select(imported)
+                    Task {
+                        if let imported = await modelManager.importModel(from: url) {
+                            select(imported)
+                        }
                     }
                 case .failure(let error):
-                    modelManager.lastErrorMessage = "匯入取消或失敗：\(error.localizedDescription)"
+                    if (error as NSError).code != NSUserCancelledError {
+                        modelManager.lastErrorMessage = "匯入失敗：\(error.localizedDescription)"
+                    }
                 }
             }
             .alert("出了點問題", isPresented: errorPresented) {
@@ -86,6 +102,12 @@ struct ModelsView: View {
                 Text("刪除後要重新下載才能再用，對話與記憶不會受影響。")
             }
             .onAppear { modelManager.refreshInstalledModels() }
+            .onChange(of: modelManager.justInstalledFileName) { _, name in
+                if let name, let model = modelManager.installedModel(fileName: name) {
+                    select(model)
+                    modelManager.justInstalledFileName = nil
+                }
+            }
         }
     }
 

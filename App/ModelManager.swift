@@ -13,10 +13,16 @@ final class ModelManager: NSObject {
     private(set) var downloadingFileName: String?
     private(set) var verifyingFileName: String?
     var lastErrorMessage: String?
+    /// Set when a download finishes verifying; ModelsView selects it.
+    var justInstalledFileName: String?
+    private(set) var isImporting = false
 
     let modelsDirectory: URL
     private var downloadTask: URLSessionDownloadTask?
     private var downloadingModel: CatalogModel?
+    /// Bumped on every start/cancel so stale delegate callbacks from a
+    /// cancelled task cannot wipe a newer download's state.
+    private var downloadGeneration = 0
     private var session: URLSession!
 
     override init() {
@@ -82,6 +88,7 @@ final class ModelManager: NSObject {
             return
         }
         lastErrorMessage = nil
+        downloadGeneration += 1
         downloadingModel = model
         downloadingFileName = model.fileName
         downloadProgress[model.fileName] = 0
@@ -93,6 +100,7 @@ final class ModelManager: NSObject {
     }
 
     func cancelDownload() {
+        downloadGeneration += 1
         downloadTask?.cancel()
         downloadTask = nil
         if let name = downloadingFileName {
@@ -102,15 +110,20 @@ final class ModelManager: NSObject {
         downloadingModel = nil
     }
 
-    private func finishDownload(tempURL: URL) {
-        guard let model = downloadingModel else { return }
-        let destination = modelsDirectory.appendingPathComponent(model.fileName)
+    private func finishDownload(tempURL: URL, generation: Int) {
+        guard generation == downloadGeneration, let model = downloadingModel else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        // Verify in staging first; only a verified file ever appears in
+        // Models/, so a kill mid-verification cannot leave a partial
+        // model that looks installed.
+        let staging = modelsDirectory.appendingPathComponent(".staging-\(model.fileName).partial")
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+            if FileManager.default.fileExists(atPath: staging.path) {
+                try FileManager.default.removeItem(at: staging)
             }
-            try FileManager.default.moveItem(at: tempURL, to: destination)
-            excludeFromBackup(destination)
+            try FileManager.default.moveItem(at: tempURL, to: staging)
         } catch {
             lastErrorMessage = "下載完成但存檔失敗：\(error.localizedDescription)"
             cleanupDownloadState()
@@ -118,18 +131,30 @@ final class ModelManager: NSObject {
         }
         verifyingFileName = model.fileName
         Task.detached(priority: .userInitiated) { [weak self] in
-            let result = ModelFileVerifier.verify(url: destination, expectedBytes: model.byteCount, expectedSHA256: model.sha256)
-            await self?.completeVerification(model: model, destination: destination, result: result)
+            let result = ModelFileVerifier.verify(url: staging, expectedBytes: model.byteCount, expectedSHA256: model.sha256)
+            await self?.completeVerification(model: model, staging: staging, result: result)
         }
     }
 
-    private func completeVerification(model: CatalogModel, destination: URL, result: Result<Void, ModelFileVerifier.VerifyError>) {
+    private func completeVerification(model: CatalogModel, staging: URL, result: Result<Void, ModelFileVerifier.VerifyError>) {
         verifyingFileName = nil
+        let destination = modelsDirectory.appendingPathComponent(model.fileName)
         switch result {
         case .success:
+            do {
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.moveItem(at: staging, to: destination)
+                excludeFromBackup(destination)
+                justInstalledFileName = model.fileName
+            } catch {
+                try? FileManager.default.removeItem(at: staging)
+                lastErrorMessage = "模型存檔失敗：\(error.localizedDescription)"
+            }
             refreshInstalledModels()
         case .failure(let error):
-            try? FileManager.default.removeItem(at: destination)
+            try? FileManager.default.removeItem(at: staging)
             lastErrorMessage = "模型驗證失敗（\(error.message)），檔案已刪除，請重新下載。"
             refreshInstalledModels()
         }
@@ -148,9 +173,14 @@ final class ModelManager: NSObject {
     // MARK: - Import / delete
 
     /// Copy a user-picked .gguf into the Models folder after checking the
-    /// GGUF magic bytes. Returns the installed model on success.
+    /// GGUF magic bytes. The copy runs off the main actor (it can be
+    /// gigabytes, possibly from iCloud) into a .partial name, renamed
+    /// only when complete. Returns the installed model on success.
     @discardableResult
-    func importModel(from sourceURL: URL) -> InstalledModel? {
+    func importModel(from sourceURL: URL) async -> InstalledModel? {
+        guard !isImporting else { return nil }
+        isImporting = true
+        defer { isImporting = false }
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
 
@@ -169,10 +199,18 @@ final class ModelManager: NSObject {
             destination = modelsDirectory.appendingPathComponent("\(stem)-\(counter).gguf")
             counter += 1
         }
+        let partial = modelsDirectory.appendingPathComponent(".import-\(destination.lastPathComponent).partial")
         do {
-            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            try await Task.detached(priority: .userInitiated) {
+                if FileManager.default.fileExists(atPath: partial.path) {
+                    try FileManager.default.removeItem(at: partial)
+                }
+                try FileManager.default.copyItem(at: sourceURL, to: partial)
+                try FileManager.default.moveItem(at: partial, to: destination)
+            }.value
             excludeFromBackup(destination)
         } catch {
+            try? FileManager.default.removeItem(at: partial)
             lastErrorMessage = "匯入失敗：\(error.localizedDescription)"
             return nil
         }
@@ -200,14 +238,25 @@ extension ModelManager: URLSessionDownloadDelegate {
                                 totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
         let progress = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        let taskID = downloadTask.taskIdentifier
         Task { @MainActor [weak self] in
-            guard let self, let name = self.downloadingFileName else { return }
+            guard let self, self.downloadTask?.taskIdentifier == taskID,
+                  let name = self.downloadingFileName else { return }
             self.downloadProgress[name] = progress
         }
     }
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            Task { @MainActor [weak self] in
+                guard let self, self.downloadTask?.taskIdentifier == downloadTask.taskIdentifier else { return }
+                self.lastErrorMessage = "下載失敗（HTTP \(http.statusCode)），請稍後再試。"
+                self.cleanupDownloadState()
+            }
+            return
+        }
         // The temp file is deleted when this callback returns, so move it
         // synchronously to a staging name first.
         let staging = FileManager.default.temporaryDirectory
@@ -221,16 +270,22 @@ extension ModelManager: URLSessionDownloadDelegate {
             }
             return
         }
+        let taskID = downloadTask.taskIdentifier
         Task { @MainActor [weak self] in
-            self?.finishDownload(tempURL: staging)
+            guard let self, self.downloadTask?.taskIdentifier == taskID else {
+                try? FileManager.default.removeItem(at: staging)
+                return
+            }
+            self.finishDownload(tempURL: staging, generation: self.downloadGeneration)
         }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         let nsError = error as NSError
+        let taskID = task.taskIdentifier
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.downloadTask?.taskIdentifier == taskID else { return }
             if nsError.code == NSURLErrorCancelled {
                 // User cancelled; state already cleaned up.
                 self.cleanupDownloadState()
