@@ -1,0 +1,364 @@
+name: Build unsigned IPA (本地汐音 / iOS 17+)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      verify:
+        description: "完整驗證輪：單元測試＋模擬器截圖/實點＋tiny 模型推論測試，通過才發布 Release（預設 false = 快速輪，只編譯打包、不動 Release）"
+        type: boolean
+        default: false
+
+# 快速輪（push 預設 / dispatch verify=false）：編譯＋打包 IPA＋短期
+# artifact，不覆蓋正式 Release。完整驗證輪（verify=true）：全部驗證
+# 通過後才發布 Release，交付版必須來自驗證輪。
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.verify && 'ShionLocal full verify + release' || 'ShionLocal fast build (no release)' }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  LLAMA_TAG: v1.2.0
+  RELEASE_TAG: v1.0.0
+  VERIFY: ${{ github.event_name == 'workflow_dispatch' && inputs.verify }}
+
+jobs:
+  build:
+    name: Build ShionLocal (arm64, iOS 17+)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 26
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)" >> "$GITHUB_ENV"
+          cmake --version | head -1
+
+      - name: Cache llama.xcframework
+        id: llama-cache
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: vendor/llama.cpp/build-apple
+          key: llama-xcframework-${{ env.LLAMA_TAG }}-ios-device-ios-sim-v1
+
+      - name: Build llama.cpp xcframework (pinned ${{ env.LLAMA_TAG }})
+        run: |
+          set -euo pipefail
+          if [ -d vendor/llama.cpp/build-apple/llama.xcframework ]; then
+            echo "Using cached llama.xcframework"
+          else
+            mkdir -p vendor
+            git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp vendor/llama.cpp
+            cd vendor/llama.cpp
+            ./build-xcframework.sh ios-device ios-sim
+            cd ../..
+          fi
+          find vendor/llama.cpp/build-apple/llama.xcframework -maxdepth 2 | sort
+          test -d vendor/llama.cpp/build-apple/llama.xcframework/ios-arm64/llama.framework
+          ls vendor/llama.cpp/build-apple/llama.xcframework/ | grep -i simulator
+
+      - name: Unit tests (pure logic + store + verifier)
+        run: |
+          set -euo pipefail
+          xcrun swiftc -O -swift-version 5 \
+            App/ChatTemplate.swift App/Persona.swift App/Models.swift \
+            App/ModelCatalog.swift App/Store.swift App/ModelManager.swift \
+            Tests/main.swift -o /tmp/shion-tests
+          /tmp/shion-tests
+
+      - name: Generate app icons
+        run: |
+          set -euo pipefail
+          mkdir -p build/icons
+          python3 tools/make_icon.py build/icons/AppIcon1024x1024@1x.png
+          for spec in \
+            "180:AppIcon60x60@3x.png" \
+            "167:AppIcon83.5x83.5@2x.png" \
+            "152:AppIcon76x76@2x.png" \
+            "120:AppIcon60x60@2x.png" \
+            "87:AppIcon29x29@3x.png" \
+            "80:AppIcon40x40@2x.png" \
+            "76:AppIcon76x76@1x.png" \
+            "60:AppIcon20x20@3x.png" \
+            "58:AppIcon29x29@2x.png" \
+            "40:AppIcon20x20@2x.png" \
+            "29:AppIcon29x29@1x.png" \
+            "20:AppIcon20x20@1x.png"; do
+            size="${spec%%:*}"; name="${spec##*:}"
+            sips -z "$size" "$size" build/icons/AppIcon1024x1024@1x.png \
+              --out "build/icons/$name" >/dev/null
+          done
+          ls -lh build/icons
+
+      - name: Build device app bundle (arm64-apple-ios17.0)
+        run: |
+          set -euo pipefail
+          APP_DIR="build/Payload/ShionLocal.app"
+          mkdir -p "$APP_DIR/Frameworks"
+          DEVICE_FW_DIR="vendor/llama.cpp/build-apple/llama.xcframework/ios-arm64"
+          set +e
+          xcrun -sdk iphoneos swiftc -O -swift-version 5 \
+            -parse-as-library \
+            -target arm64-apple-ios17.0 \
+            -sdk "$SDK_PATH" \
+            -F "$DEVICE_FW_DIR" \
+            App/*.swift \
+            -framework llama \
+            -framework SwiftUI \
+            -framework UIKit \
+            -framework UniformTypeIdentifiers \
+            -framework CryptoKit \
+            -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+            -o "$APP_DIR/ShionLocal" 2>&1 | tee /tmp/swiftc.log
+          SWIFT_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$SWIFT_STATUS" -ne 0 ]; then
+            grep -E "error:|Undefined symbols|ld: " /tmp/swiftc.log | head -n 60 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit "$SWIFT_STATUS"
+          fi
+          chmod +x "$APP_DIR/ShionLocal"
+          cp App/Info.plist "$APP_DIR/Info.plist"
+          xcrun ibtool --compile "$APP_DIR/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
+          cp build/icons/*.png "$APP_DIR/"
+          cp -R "$DEVICE_FW_DIR/llama.framework" "$APP_DIR/Frameworks/"
+          ls -lh "$APP_DIR" "$APP_DIR/Frameworks/llama.framework"
+
+      - name: Verify app bundle
+        run: |
+          set -euo pipefail
+          APP_DIR="build/Payload/ShionLocal.app"
+          plutil -lint "$APP_DIR/Info.plist"
+          file "$APP_DIR/ShionLocal"
+          file "$APP_DIR/Frameworks/llama.framework/llama"
+          test -x "$APP_DIR/ShionLocal"
+          test -d "$APP_DIR/LaunchScreen.storyboardc"
+          echo "bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist")"
+          echo "display:   $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_DIR/Info.plist")"
+          echo "version:   $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Info.plist")"
+          echo "min OS:    $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_DIR/Info.plist")"
+          otool -L "$APP_DIR/ShionLocal" | tee /tmp/otool.txt
+          grep -q "@rpath/llama.framework/llama" /tmp/otool.txt
+          otool -l "$APP_DIR/ShionLocal" | grep -A2 LC_RPATH | grep -q "@executable_path/Frameworks"
+          echo "bundle verified"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          (cd build && zip -r -y ShionLocal-unsigned.ipa Payload >/dev/null)
+          ls -lh build/ShionLocal-unsigned.ipa
+          LISTING="$(unzip -l build/ShionLocal-unsigned.ipa)"
+          echo "$LISTING" | grep -q "Payload/ShionLocal.app/ShionLocal"
+          echo "$LISTING" | grep -q "Payload/ShionLocal.app/Info.plist"
+          echo "$LISTING" | grep -q "Payload/ShionLocal.app/Frameworks/llama.framework/llama"
+          echo "$LISTING" | grep -q "LaunchScreen.storyboardc"
+          echo "IPA contents verified."
+
+      - name: Upload IPA artifact (fast rounds only)
+        if: env.VERIFY != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShionLocal-unsigned-fast
+          path: build/ShionLocal-unsigned.ipa
+          retention-days: 3
+
+      # ------------------------------------------------------------------
+      # Verify round: simulator screenshots + AXe taps + tiny-model
+      # inference through the real engine. These gate the Release.
+      # ------------------------------------------------------------------
+      - name: Simulator build, screenshots, taps, tiny inference (verify rounds only)
+        if: env.VERIFY == 'true'
+        run: |
+          set -euo pipefail
+          SIM_APP="build/sim/ShionLocal.app"
+          mkdir -p "$SIM_APP/Frameworks"
+          SIM_SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          SIM_FW_DIR="$(ls -d vendor/llama.cpp/build-apple/llama.xcframework/*simulator* | head -1)"
+          echo "Simulator framework dir: $SIM_FW_DIR"
+          xcrun -sdk iphonesimulator swiftc -O -swift-version 5 \
+            -parse-as-library \
+            -target arm64-apple-ios17.0-simulator \
+            -sdk "$SIM_SDK_PATH" \
+            -F "$SIM_FW_DIR" \
+            App/*.swift \
+            -framework llama \
+            -framework SwiftUI \
+            -framework UIKit \
+            -framework UniformTypeIdentifiers \
+            -framework CryptoKit \
+            -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+            -o "$SIM_APP/ShionLocal"
+          chmod +x "$SIM_APP/ShionLocal"
+          cp App/Info.plist "$SIM_APP/Info.plist"
+          xcrun ibtool --compile "$SIM_APP/LaunchScreen.storyboardc" App/LaunchScreen.storyboard
+          cp build/icons/*.png "$SIM_APP/"
+          cp -R "$SIM_FW_DIR/llama.framework" "$SIM_APP/Frameworks/"
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SIM_APP/Info.plist")"
+          echo "Bundle ID: $BUNDLE_ID"
+
+          UDID="$(python3 - <<'PY'
+          import json, subprocess, sys
+
+          def simctl_json(*args):
+              out = subprocess.check_output(["xcrun", "simctl", "list", *args, "-j"])
+              return json.loads(out)
+
+          devices = simctl_json("devices", "available")["devices"]
+          best = None
+          for runtime, devs in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      best = d["udid"]
+          if best:
+              print(best)
+              sys.exit(0)
+          sys.exit("no available iPhone simulator")
+          PY
+          )"
+          echo "Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || echo "(already booted)"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$SIM_APP"
+
+          shoot() {
+            local out="$1"; local wait="$2"; shift 2
+            echo "== Launching $* -> $out =="
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID" "$@"
+            sleep "$wait"
+            if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -qi shionlocal; then
+              echo "app process is running"
+            else
+              echo "::error::app process not running after launch $*"
+              xcrun simctl spawn "$UDID" log show --last 2m \
+                --predicate 'process == "ShionLocal"' 2>/dev/null | tail -n 80 || true
+              exit 1
+            fi
+            xcrun simctl io "$UDID" screenshot "$out"
+            echo "saved $out"
+          }
+
+          shoot screenshot-onboarding.png 5 -onboarding
+          shoot screenshot-chat-empty.png 5 -demo
+          shoot screenshot-models.png 5 -demo -models
+          shoot screenshot-memory.png 5 -demo -memory
+          shoot screenshot-settings.png 5 -demo -settings
+          xcrun simctl ui "$UDID" appearance dark || true
+          shoot screenshot-chat-dark.png 5 -demo
+          shoot screenshot-settings-dark.png 5 -demo -settings
+          xcrun simctl ui "$UDID" appearance light || true
+
+          # --- AXe real taps: switch tabs by coordinates derived from
+          # the screenshot size (points = pixels / 3 on @3x devices). ---
+          echo "== AXe tap automation =="
+          if brew install cameroncooke/axe/axe >/tmp/axe-install.log 2>&1; then
+            echo "axe installed: $(axe --version 2>/dev/null || echo unknown)"
+            read -r PX_W PX_H <<< "$(sips -g pixelWidth -g pixelHeight screenshot-chat-empty.png | awk '/pixel/ {print $2}' | tr '\n' ' ')"
+            PT_W=$((PX_W / 3)); PT_H=$((PX_H / 3))
+            echo "screen points approx: ${PT_W}x${PT_H}"
+            TAB_Y=$((PT_H - 45))
+            tap_retry() {
+              local x="$1" y="$2" label="$3" i
+              for i in 1 2 3; do
+                if axe tap -x "$x" -y "$y" --udid "$UDID"; then
+                  echo "tap $label ok (try $i)"; return 0
+                fi
+                echo "tap $label rejected (try $i), retrying"
+                sleep 1
+              done
+              echo "::error::axe tap $label failed after retries"
+              return 1
+            }
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID" -demo
+            sleep 5
+            tap_retry $((PT_W * 3 / 8)) "$TAB_Y" "modelsTab"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-tap-models.png
+            tap_retry $((PT_W * 5 / 8)) "$TAB_Y" "memoryTab"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-tap-memory.png
+            tap_retry $((PT_W * 7 / 8)) "$TAB_Y" "settingsTab"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-tap-settings.png
+            tap_retry $((PT_W / 8)) "$TAB_Y" "chatTab"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-tap-chat.png
+          else
+            echo "::error::axe install failed"
+            tail -20 /tmp/axe-install.log || true
+            exit 1
+          fi
+
+          # --- Tiny GGUF inference through the real engine ---
+          echo "== Tiny model inference test =="
+          curl -fL --retry 3 -o /tmp/stories260K.gguf \
+            https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          ls -lh /tmp/stories260K.gguf
+          DATA_DIR="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)"
+          echo "app data container: $DATA_DIR"
+          mkdir -p "$DATA_DIR/Library/Application Support/ShionLocal/Models"
+          cp /tmp/stories260K.gguf "$DATA_DIR/Library/Application Support/ShionLocal/Models/"
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" -demo -tinytest
+          RESULT_FILE="$DATA_DIR/Documents/tinytest-result.txt"
+          for i in $(seq 1 30); do
+            if [ -f "$RESULT_FILE" ]; then break; fi
+            sleep 2
+          done
+          if [ ! -f "$RESULT_FILE" ]; then
+            echo "::error::tinytest result file never appeared"
+            xcrun simctl spawn "$UDID" log show --last 3m \
+              --predicate 'process == "ShionLocal"' 2>/dev/null | tail -n 80 || true
+            exit 1
+          fi
+          cat "$RESULT_FILE"
+          grep -q "^OK tokens=" "$RESULT_FILE"
+          echo "tiny inference pipeline verified"
+          ls -lh screenshot-*.png
+
+      - name: Publish IPA + screenshots to GitHub Release (verify rounds only)
+        if: env.VERIFY == 'true'
+        run: |
+          set -euo pipefail
+          NOTES=$(printf '%s\n\n%s\n\n%s\n\n%s' \
+            '本地汐音 1.0.0 — 在 iPhone 上以 llama.cpp（Metal）本地推論 Qwen3.5-4B，套用汐音性格與自寫短記憶。聊天、模型管理、記憶筆記、生成設定與診斷頁皆為真功能；除主動下載模型外不連網。' \
+            '首次開啟請到「模型」頁下載推薦的 Qwen3.5-4B IQ4_XS（約 2.5GB，建議 Wi-Fi、預留 3GB 以上空間），下載後自動驗證 SHA-256。也可以匯入自己的 .gguf。' \
+            '⚠️ unsigned IPA，需 AltStore / SideStore 側載簽名，iOS 17 以上（目標裝置 iPhone 15 Pro Max）。模擬器已驗證介面、單元測試與 tiny 模型推論管線；4B 模型實機載入、速度與發熱待安裝後確認。' \
+            '模型：Qwen3.5-4B（Alibaba Cloud Qwen，Apache-2.0），GGUF 量化由 Unsloth 提供；推論引擎 llama.cpp v1.2.0（MIT）。')
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" build/ShionLocal-unsigned.ipa --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" build/ShionLocal-unsigned.ipa \
+              --title "本地汐音 1.0.0" --notes "$NOTES"
+          fi
+          shopt -s nullglob
+          SHOTS=(screenshot-*.png)
+          if [ "${#SHOTS[@]}" -gt 0 ]; then
+            gh release upload "$RELEASE_TAG" "${SHOTS[@]}" --clobber
+          fi
+          gh release view "$RELEASE_TAG" --json url,assets \
+            --jq '.url, (.assets[] | "\(.name) \(.size) bytes \(.url)")'

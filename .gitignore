@@ -1,0 +1,7 @@
+build/
+*.ipa
+*.gguf
+.DS_Store
+vendor/
+screenshot-*.png
+axe-log.txt
