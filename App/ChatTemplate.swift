@@ -67,6 +67,9 @@ enum ChatTemplate {
 struct ThinkStripper {
     private var buffer = ""
     private var inThink = false
+    /// Newlines still to drop right after a </think> close (the blank line
+    /// Qwen emits), tracked across pieces because it may arrive separately.
+    private var skipNewlinesAfterThink = 0
     private(set) var sawThinkBlock = false
 
     /// Feed one streamed piece; returns text that is safe to display now.
@@ -74,17 +77,21 @@ struct ThinkStripper {
         buffer += piece
         var output = ""
         while true {
+            if skipNewlinesAfterThink > 0 && !buffer.isEmpty {
+                if buffer.hasPrefix("\n") {
+                    buffer = String(buffer.dropFirst(1))
+                    skipNewlinesAfterThink -= 1
+                    continue
+                }
+                skipNewlinesAfterThink = 0
+            }
             if inThink {
                 if let range = buffer.range(of: "</think>") {
                     buffer = String(buffer[range.upperBound...])
                     inThink = false
                     // Qwen emits "\n\n" after </think>; drop one leading
                     // blank line so the reply does not start empty.
-                    if buffer.hasPrefix("\n\n") {
-                        buffer = String(buffer.dropFirst(2))
-                    } else if buffer.hasPrefix("\n") {
-                        buffer = String(buffer.dropFirst(1))
-                    }
+                    skipNewlinesAfterThink = 2
                     continue
                 }
                 // Keep only a tail that could be a partial "</think>".

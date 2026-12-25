@@ -71,9 +71,14 @@ enum MemorySelector {
     static func select(notes: [MemoryNote], for query: String) -> [String] {
         guard !notes.isEmpty else { return [] }
         let queryGrams = bigrams(of: query)
+        let queryChars = Set(query.lowercased().filter { !$0.isWhitespace }.map(String.init))
         let scored = notes.map { note -> (note: MemoryNote, score: Int) in
-            let overlap = bigrams(of: note.text).intersection(queryGrams).count
-            return (note, overlap)
+            // Bigrams weigh most; single-character overlap still counts so
+            // a short query like "我想喝茶" matches "喜歡喝無糖的茶".
+            let bigramOverlap = bigrams(of: note.text).intersection(queryGrams).count
+            let charOverlap = Set(note.text.lowercased().filter { !$0.isWhitespace }.map(String.init))
+                .intersection(queryChars).count
+            return (note, bigramOverlap * 3 + charOverlap)
         }
         let ranked = scored.sorted { a, b in
             if a.score != b.score { return a.score > b.score }
