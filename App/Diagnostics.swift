@@ -9,7 +9,7 @@ enum DeviceDiagnostics {
     /// Bytes this process may still allocate before hitting its limit,
     /// as reported by the kernel. 0 if unavailable.
     static var availableMemoryBytes: UInt64 {
-        os_proc_available_memory()
+        UInt64(os_proc_available_memory())
     }
 
     /// Physical memory footprint of this process (what jetsam watches).
