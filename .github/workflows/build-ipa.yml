@@ -51,30 +51,6 @@ jobs:
           echo "SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)" >> "$GITHUB_ENV"
           cmake --version | head -1
 
-      - name: Cache llama.xcframework
-        id: llama-cache
-        continue-on-error: true
-        uses: actions/cache@v4
-        with:
-          path: vendor/llama.cpp/build-apple
-          key: llama-xcframework-${{ env.LLAMA_TAG }}-ios-device-ios-sim-v1
-
-      - name: Build llama.cpp xcframework (pinned ${{ env.LLAMA_TAG }})
-        run: |
-          set -euo pipefail
-          if [ -d vendor/llama.cpp/build-apple/llama.xcframework ]; then
-            echo "Using cached llama.xcframework"
-          else
-            mkdir -p vendor
-            git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp vendor/llama.cpp
-            cd vendor/llama.cpp
-            ./build-xcframework.sh ios-device ios-sim
-            cd ../..
-          fi
-          find vendor/llama.cpp/build-apple/llama.xcframework -maxdepth 2 | sort
-          test -d vendor/llama.cpp/build-apple/llama.xcframework/ios-arm64/llama.framework
-          ls vendor/llama.cpp/build-apple/llama.xcframework/ | grep -i simulator
-
       - name: Unit tests (pure logic + store + verifier)
         run: |
           set -uo pipefail
@@ -99,6 +75,38 @@ jobs:
             done
             exit "$STATUS"
           fi
+
+      - name: Restore llama.xcframework cache
+        id: llama-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: vendor/llama.cpp/build-apple
+          key: llama-xcframework-${{ env.LLAMA_TAG }}-ios-device-ios-sim-v1
+
+      - name: Build llama.cpp xcframework (pinned ${{ env.LLAMA_TAG }})
+        run: |
+          set -euo pipefail
+          if [ -d vendor/llama.cpp/build-apple/llama.xcframework ]; then
+            echo "Using cached llama.xcframework"
+          else
+            mkdir -p vendor
+            git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp vendor/llama.cpp
+            cd vendor/llama.cpp
+            ./build-xcframework.sh ios-device ios-sim
+            cd ../..
+          fi
+          find vendor/llama.cpp/build-apple/llama.xcframework -maxdepth 2 | sort
+          test -d vendor/llama.cpp/build-apple/llama.xcframework/ios-arm64/llama.framework
+          ls vendor/llama.cpp/build-apple/llama.xcframework/ | grep -i simulator
+
+      - name: Save llama.xcframework cache
+        if: always() && steps.llama-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: vendor/llama.cpp/build-apple
+          key: llama-xcframework-${{ env.LLAMA_TAG }}-ios-device-ios-sim-v1
 
       - name: Generate app icons
         run: |
