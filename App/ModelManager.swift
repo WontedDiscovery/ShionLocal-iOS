@@ -18,12 +18,7 @@ final class ModelManager: NSObject {
     let modelsDirectory: URL
     private var downloadTask: URLSessionDownloadTask?
     private var downloadingModel: CatalogModel?
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.allowsCellularAccess = true
-        config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+    private var session: URLSession!
 
     override init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -32,6 +27,10 @@ final class ModelManager: NSObject {
             .appendingPathComponent("ShionLocal", isDirectory: true)
             .appendingPathComponent("Models", isDirectory: true)
         super.init()
+        let config = URLSessionConfiguration.default
+        config.allowsCellularAccess = true
+        config.waitsForConnectivity = false
+        self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         try? FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
         refreshInstalledModels()
     }
