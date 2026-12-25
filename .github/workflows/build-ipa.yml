@@ -217,6 +217,7 @@ jobs:
         if: env.VERIFY == 'true'
         run: |
           set -euo pipefail
+          exec > >(tee /tmp/sim-step.log) 2>&1
           SIM_APP="build/sim/ShionLocal.app"
           mkdir -p "$SIM_APP/Frameworks"
           SIM_SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
@@ -411,7 +412,7 @@ jobs:
           {
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
-            for f in /tmp/unittests.log /tmp/swiftc.log /tmp/sim-swiftc.log; do
+            for f in /tmp/sim-step.log /tmp/unittests.log /tmp/swiftc.log /tmp/sim-swiftc.log; do
               if [ -f "$f" ]; then
                 echo "## $f (tail)"
                 echo '```'
