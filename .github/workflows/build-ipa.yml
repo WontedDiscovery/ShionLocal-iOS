@@ -21,6 +21,7 @@ concurrency:
 
 permissions:
   contents: write
+  issues: write
 
 env:
   LLAMA_TAG: v1.2.0
@@ -397,3 +398,25 @@ jobs:
           fi
           gh release view "$RELEASE_TAG" --json url,assets \
             --jq '.url, (.assets[] | "\(.name) \(.size) bytes \(.url)")'
+
+      # Temporary diagnostics: the API helper cannot follow the log
+      # download redirect, so file the failing log tail as an issue
+      # that the coordinator reads and closes after fixing.
+      - name: File failure log as issue (diagnostics)
+        if: failure()
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          {
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            for f in /tmp/unittests.log /tmp/swiftc.log /tmp/sim-swiftc.log; do
+              if [ -f "$f" ]; then
+                echo "## $f (tail)"
+                echo '```'
+                tail -n 100 "$f"
+                echo '```'
+              fi
+            done
+          } > /tmp/failure-issue.md
+          gh issue create --title "CI failure log run #$GITHUB_RUN_NUMBER" --body-file /tmp/failure-issue.md
