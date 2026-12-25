@@ -11,6 +11,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                thinkingSection
                 generationSection
                 personaSection
                 diagnosticsSection
@@ -19,6 +20,22 @@ struct SettingsView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("設定")
             .onAppear { diagnosticsTick += 1 }
+        }
+    }
+
+    // MARK: - Thinking
+
+    private var thinkingSection: some View {
+        Section {
+            Toggle("思考模式", isOn: settingsBinding(\.thinkingEnabled))
+                .frame(minHeight: 44)
+            Text(store.settings.thinkingEnabled
+                 ? "開啟中：我會先在「思考過程」裡想一想再回答，會明顯變慢、也更耗電。思考時用 Qwen 建議的 sampling（temperature 0.6、top-p 0.95），不影響下面的滑桿設定。"
+                 : "關閉時直接回答、比較快。開啟後我會先思考再回答，思考內容收在可展開的區塊裡，速度會變慢。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("思考")
         }
     }
 

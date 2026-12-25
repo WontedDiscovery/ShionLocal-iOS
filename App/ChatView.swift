@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 struct ChatView: View {
@@ -11,7 +13,24 @@ struct ChatView: View {
     @State private var input = ""
     @State private var showHistory = false
     @State private var bannerMessage: String?
+    @State private var pendingAttachment: PendingAttachment?
+    @State private var showAttachMenu = false
+    @State private var showFileImporter = false
+    @State private var showPhotoPicker = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var isExtractingAttachment = false
     @FocusState private var inputFocused: Bool
+
+    init(selectedTab: Binding<AppTab>) {
+        _selectedTab = selectedTab
+        // CI screenshot seed: show the attachment card without a picker.
+        if ProcessInfo.processInfo.arguments.contains("-attachmentdemo") {
+            _pendingAttachment = State(initialValue: PendingAttachment(
+                fileName: "語言學筆記.md", byteCount: 12_480,
+                text: String(repeating: "筆記內容", count: 800),
+                originalCharacters: 5200, droppedCharacters: 2000))
+        }
+    }
 
     private var messages: [ChatMessage] {
         store.currentConversation?.messages ?? []
@@ -31,6 +50,9 @@ struct ChatView: View {
                     banner(bannerMessage)
                 }
                 messageList
+                if let pendingAttachment {
+                    attachmentCard(pendingAttachment)
+                }
                 inputBar
             }
             .background(Theme.background)
@@ -58,6 +80,37 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showHistory) {
                 HistoryView()
+            }
+            .confirmationDialog("附上檔案", isPresented: $showAttachMenu, titleVisibility: .visible) {
+                Button("從「檔案」選文件") { showFileImporter = true }
+                Button("從照片選圖片（OCR 讀字）") { showPhotoPicker = true }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("文字檔、PDF 直接讀內容；圖片用 OCR 讀裡面的字。全部在本機處理，不上傳。")
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: Self.attachmentContentTypes
+            ) { result in
+                switch result {
+                case .success(let url):
+                    extractAttachment { try await AttachmentExtractor.extract(fileURL: url, settings: store.settings) }
+                case .failure(let error):
+                    if (error as NSError).code != NSUserCancelledError {
+                        bannerMessage = "選檔失敗：\(error.localizedDescription)"
+                    }
+                }
+            }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                photoItem = nil
+                extractAttachment {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        throw AttachmentError.imageUnreadable
+                    }
+                    return try await AttachmentExtractor.extract(photoData: data, settings: store.settings)
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background {
@@ -184,8 +237,73 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private static var attachmentContentTypes: [UTType] {
+        var types: [UTType] = [.plainText, .pdf, .json, .commaSeparatedText,
+                               .sourceCode, .image, .xml, .html]
+        for ext in ["md", "markdown", "log", "yaml", "yml", "toml", "csv"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        return types
+    }
+
+    private func extractAttachment(_ work: @escaping () async throws -> PendingAttachment) {
+        isExtractingAttachment = true
+        Task {
+            do {
+                pendingAttachment = try await work()
+                bannerMessage = nil
+            } catch {
+                bannerMessage = error.localizedDescription
+            }
+            isExtractingAttachment = false
+        }
+    }
+
+    private func attachmentCard(_ attachment: PendingAttachment) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: attachment.isImageOCR ? "photo" : "doc.text")
+                .foregroundStyle(Theme.accentDeep)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attachment.fileName)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                Text(attachment.wasTruncated
+                     ? "\(attachment.sizeDescription)・抽出 \(attachment.originalCharacters) 字，太長了，只帶前 \(attachment.characterCount) 字（截掉 \(attachment.droppedCharacters) 字）"
+                     : "\(attachment.sizeDescription)・抽出 \(attachment.characterCount) 字")
+                    .font(.caption)
+                    .foregroundStyle(attachment.wasTruncated ? .orange : .secondary)
+            }
+            Spacer()
+            Button {
+                pendingAttachment = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("移除附件")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Theme.ribbon.opacity(0.18))
+    }
+
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
+        HStack(alignment: .bottom, spacing: 6) {
+            Button {
+                showAttachMenu = true
+            } label: {
+                if isExtractingAttachment {
+                    ProgressView().frame(width: 44, height: 44)
+                } else {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Theme.accentDeep)
+                        .frame(width: 44, height: 44)
+                }
+            }
+            .disabled(isExtractingAttachment || engine.isBusy)
+            .accessibilityLabel("附上檔案")
             TextField("跟汐音說話…", text: $input, axis: .vertical)
                 .lineLimit(1...5)
                 .padding(.horizontal, 14)
@@ -238,33 +356,46 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !engine.isBusy
+        (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || pendingAttachment != nil) && !engine.isBusy && !isExtractingAttachment
     }
 
     // MARK: - Sending
 
     private func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !engine.isBusy else { return }
+        let attachment = pendingAttachment
+        guard !text.isEmpty || attachment != nil, !engine.isBusy else { return }
         guard let model = selectedModel else {
             bannerMessage = "還沒有模型喔，先到「模型」頁下載，我才能回話。"
             selectedTab = .models
             return
         }
         input = ""
+        pendingAttachment = nil
         bannerMessage = nil
         guard let conversationID = store.currentConversationID else { return }
         let assistantMessage = ChatMessage(role: .assistant, text: "")
-        store.appendMessage(ChatMessage(role: .user, text: text))
+        store.appendMessage(ChatMessage(
+            role: .user,
+            text: text.isEmpty ? "（傳送附件）" : text,
+            attachmentName: attachment?.fileName,
+            attachmentText: attachment?.text))
         store.appendMessage(assistantMessage)
 
         let notes = MemorySelector.select(notes: store.memoryNotes, for: text)
         let system = Persona.systemPrompt(careLevel: store.settings.careLevel, memoryNotes: notes)
         var promptMessages = [PromptMessage(role: .system, content: system)]
         for message in messages.dropLast() where !message.text.isEmpty {
+            let content = message.role == .user
+                ? AttachmentLogic.promptContent(
+                    userText: message.text == "（傳送附件）" ? "" : message.text,
+                    attachmentName: message.attachmentName,
+                    attachmentText: message.attachmentText)
+                : message.text
             promptMessages.append(PromptMessage(
                 role: message.role == .user ? .user : .assistant,
-                content: message.text
+                content: content
             ))
         }
         let settings = store.settings
@@ -278,13 +409,18 @@ struct ChatView: View {
                 ) { partial in
                     store.updateAssistantMessage(conversationID: conversationID,
                                                  messageID: assistantMessage.id,
-                                                 text: partial, interrupted: false)
+                                                 text: partial.answer, interrupted: false,
+                                                 thinking: partial.thinking)
                 }
+                let fallback = stats.thinkingText.isEmpty
+                    ? "嗯……我一時想不到怎麼說，你再跟我說一次好嗎？"
+                    : "（思考到一半停下來了，上面是想到的部分）"
                 store.updateAssistantMessage(
                     conversationID: conversationID,
                     messageID: assistantMessage.id,
-                    text: stats.finalText.isEmpty ? "嗯……我一時想不到怎麼說，你再跟我說一次好嗎？" : stats.finalText,
-                    interrupted: stats.interrupted, final: true)
+                    text: stats.finalText.isEmpty ? fallback : stats.finalText,
+                    interrupted: stats.interrupted, final: true,
+                    thinking: stats.thinkingText)
                 if let warning = stats.warning {
                     bannerMessage = warning
                 }
@@ -307,6 +443,28 @@ struct MessageBubble: View {
         HStack {
             if message.role == .user { Spacer(minLength: 48) }
             VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 4) {
+                if let thinking = message.thinkingText, !thinking.isEmpty {
+                    DisclosureGroup {
+                        Text(thinking)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Label("思考過程", systemImage: "brain")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: 300)
+                }
+                if let attachmentName = message.attachmentName {
+                    Label(attachmentName, systemImage: "paperclip")
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.ribbon.opacity(0.35), in: Capsule())
+                        .lineLimit(1)
+                }
                 Text(message.text.isEmpty ? "……" : message.text)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)

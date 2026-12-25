@@ -47,6 +47,28 @@ enum ModelCatalog {
             sourceDescription: "Hugging Face：unsloth/Qwen3.5-4B-GGUF（Apache-2.0）",
             isRecommended: false
         ),
+        CatalogModel(
+            displayName: "Qwen3.5-4B",
+            quantName: "Q5_K_M",
+            detail: "高品質。回答更細膩，但檔案更大、生成較慢，記憶體也吃更多。",
+            fileName: "Qwen3.5-4B-Q5_K_M.gguf",
+            byteCount: 3_143_656_608,
+            sha256: "8814232b85594dcd46c50e5b8b29324a7efe9e746edbe8a3d1df3d3fce7aad39",
+            downloadURL: URL(string: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q5_K_M.gguf")!,
+            sourceDescription: "Hugging Face：unsloth/Qwen3.5-4B-GGUF（Apache-2.0）",
+            isRecommended: false
+        ),
+        CatalogModel(
+            displayName: "Qwen3.5-4B",
+            quantName: "Q6_K",
+            detail: "最高品質、較慢。長對話或 context 開大時可能記憶體不足，建議 context 維持 4096 以下再用。",
+            fileName: "Qwen3.5-4B-Q6_K.gguf",
+            byteCount: 3_525_956_768,
+            sha256: "fdedd781c9ce676ab66b018ca247ff78e8a33c98098a822c1e2d5075e7718f66",
+            downloadURL: URL(string: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q6_K.gguf")!,
+            sourceDescription: "Hugging Face：unsloth/Qwen3.5-4B-GGUF（Apache-2.0）",
+            isRecommended: false
+        ),
     ]
 
     static func model(fileName: String) -> CatalogModel? {

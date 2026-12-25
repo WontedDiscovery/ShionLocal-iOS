@@ -106,12 +106,16 @@ final class AppStore {
     /// a background kill loses at most a moment of text.
     private var lastStreamingSave = Date.distantPast
     func updateAssistantMessage(conversationID: UUID, messageID: UUID,
-                                text: String, interrupted: Bool, final: Bool = false) {
+                                text: String, interrupted: Bool, final: Bool = false,
+                                thinking: String? = nil) {
         guard let cIndex = conversations.firstIndex(where: { $0.id == conversationID }),
               let mIndex = conversations[cIndex].messages.firstIndex(where: { $0.id == messageID })
         else { return }
         conversations[cIndex].messages[mIndex].text = text
         conversations[cIndex].messages[mIndex].interrupted = interrupted
+        if let thinking, !thinking.isEmpty {
+            conversations[cIndex].messages[mIndex].thinkingText = thinking
+        }
         conversations[cIndex].updatedAt = Date()
         if final || Date().timeIntervalSince(lastStreamingSave) > 1 {
             lastStreamingSave = Date()
@@ -194,6 +198,9 @@ final class AppStore {
             ChatMessage(role: .user, text: "我回來了，今天有點累。"),
             ChatMessage(role: .assistant, text: "辛苦了，先坐下來休息一下吧。我替你把事情整理好了，晚餐有好好吃嗎？不要又只喝飲料喔。"),
             ChatMessage(role: .user, text: "還沒，你陪我聊聊就好。"),
+            ChatMessage(role: .user, text: "幫我看這份筆記", attachmentName: "語言學筆記.md", attachmentText: "X-bar 理論筆記內容"),
+            ChatMessage(role: .assistant, text: "看完了，這是 X-bar 的重點整理喔。",
+                        thinkingText: "先看附件內容，再整理重點，用簡單的話說明。"),
             ChatMessage(role: .assistant, text: "嗯，我在這裡陪你。先喝點溫水，我們慢慢聊，晚一點記得吃點東西、早點休息，好嗎？🌿"),
         ]
         conversations = [conversation]

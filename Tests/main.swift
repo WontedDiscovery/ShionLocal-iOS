@@ -208,7 +208,7 @@ try? FileManager.default.removeItem(at: notModel)
 
 // MARK: - Catalog sanity
 
-checkEqual(ModelCatalog.models.count, 2, "two catalog models")
+checkEqual(ModelCatalog.models.count, 4, "four catalog models")
 for model in ModelCatalog.models {
     check(model.byteCount > 2_000_000_000, "\(model.quantName) size plausible")
     check(model.sha256.count == 64, "\(model.quantName) sha256 present")
@@ -216,6 +216,75 @@ for model in ModelCatalog.models {
     check(model.downloadURL.absoluteString.contains("e87f176479d0855a907a41277aca2f8ee7a09523"),
           "\(model.quantName) URL pinned to revision")
 }
+
+// MARK: - Thinking mode
+
+let thinkingPrompt = ChatTemplate.buildPrompt(messages: [
+    PromptMessage(role: .user, content: "你好"),
+], thinking: true)
+check(thinkingPrompt.hasSuffix("<|im_start|>assistant\n<think>\n"), "thinking prompt opens think block")
+check(!thinkingPrompt.contains("</think>"), "thinking prompt has no empty think block")
+
+func parseAll(_ pieces: [String]) -> (thinking: String, answer: String) {
+    var parser = ThinkParser()
+    for piece in pieces { _ = parser.feed(piece) }
+    return parser.finish()
+}
+let parsed1 = parseAll(["先想一下", "</think>\n\n", "你好呀"])
+checkEqual(parsed1.thinking, "先想一下", "thinking split from answer")
+checkEqual(parsed1.answer, "你好呀", "answer after think close")
+let parsed2 = parseAll(["思", "考", "</thi", "nk>", "\n", "\n回", "覆"])
+checkEqual(parsed2.thinking, "思考", "think close split across tokens")
+checkEqual(parsed2.answer, "回覆", "answer after split close")
+let parsed3 = parseAll(["<think>自己加的標籤</think>答案"])
+checkEqual(parsed3.thinking, "自己加的標籤", "leading think tag dropped")
+checkEqual(parsed3.answer, "答案", "answer after own tag")
+let parsed4 = parseAll(["思考到一半被停下來"])
+checkEqual(parsed4.thinking, "思考到一半被停下來", "stop mid-think keeps partial reasoning")
+checkEqual(parsed4.answer, "", "stop mid-think leaves answer empty")
+let parsed5 = parseAll(["想</think>答", "案裡有 </think> 字樣"])
+checkEqual(parsed5.answer, "答案裡有 </think> 字樣", "later think tags stay in answer")
+
+var thinkingSettings = AppSettings()
+check(!thinkingSettings.thinkingEnabled, "thinking off by default")
+checkEqual(thinkingSettings.effectiveMaxTokens, 512, "normal token cap")
+thinkingSettings.thinkingEnabled = true
+checkEqual(thinkingSettings.effectiveMaxTokens, 1024, "thinking token cap floor")
+
+// Old settings JSON (no thinkingEnabled key) must still decode.
+let oldJSON = Data("{\"contextLength\":2048,\"selectedModelFileName\":\"Qwen3.5-4B-Q4_K_S.gguf\"}".utf8)
+let decodedOld = try? JSONDecoder().decode(AppSettings.self, from: oldJSON)
+checkEqual(decodedOld?.contextLength, 2048, "old settings decode context")
+checkEqual(decodedOld?.selectedModelFileName, "Qwen3.5-4B-Q4_K_S.gguf", "old settings keep selected model")
+checkEqual(decodedOld?.thinkingEnabled, false, "old settings thinking defaults off")
+
+// MARK: - Attachments
+
+checkEqual(AttachmentLogic.kind(fileExtension: "md"), .plainText, "md is text")
+checkEqual(AttachmentLogic.kind(fileExtension: "PDF"), .pdf, "pdf kind case-insensitive")
+checkEqual(AttachmentLogic.kind(fileExtension: "heic"), .image, "heic is image")
+checkEqual(AttachmentLogic.kind(fileExtension: "zip"), .unsupported, "zip unsupported")
+checkEqual(AttachmentLogic.decodeText(Data("你好，汐音".utf8)), "你好，汐音", "utf8 decode")
+check(AttachmentLogic.decodeText(Data([0x00, 0x01, 0x02, 0x00, 0xFF])) == nil, "binary rejected")
+check(AttachmentLogic.decodeText(Data()) == nil, "empty rejected")
+
+let longText = String(repeating: "字", count: 5000)
+let truncated = AttachmentLogic.truncate(longText, tokenBudget: 1000)
+check(truncated.wasTruncated, "long attachment truncated")
+checkEqual(truncated.text.count, 1000, "truncated to budget (CJK 1 tok/char)")
+checkEqual(truncated.droppedCharacters, 4000, "dropped count reported")
+let shortTrunc = AttachmentLogic.truncate("短短的", tokenBudget: 1000)
+check(!shortTrunc.wasTruncated, "short attachment untouched")
+checkEqual(AttachmentLogic.attachmentTokenBudget(contextLength: 4096, maxReplyTokens: 512),
+           2560, "attachment budget for 4096 context")
+
+let composed = AttachmentLogic.promptContent(userText: "幫我整理", attachmentName: "筆記.md", attachmentText: "內容在這裡")
+check(composed.contains("筆記.md") && composed.contains("內容在這裡") && composed.contains("幫我整理"),
+      "attachment prompt carries name, content, question")
+checkEqual(AttachmentLogic.promptContent(userText: "你好", attachmentName: nil, attachmentText: nil),
+           "你好", "no attachment, plain prompt")
+let composedEmpty = AttachmentLogic.promptContent(userText: "", attachmentName: "a.txt", attachmentText: "x")
+check(composedEmpty.contains("請幫我看這個附件"), "empty question gets default ask")
 
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 {

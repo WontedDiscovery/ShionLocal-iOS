@@ -57,7 +57,7 @@ jobs:
           set -uo pipefail
           xcrun swiftc -O -swift-version 5 \
             App/ChatTemplate.swift App/Persona.swift App/Models.swift \
-            App/ModelCatalog.swift App/Store.swift App/ModelFileVerifier.swift \
+            App/ModelCatalog.swift App/Store.swift App/ModelFileVerifier.swift App/AttachmentLogic.swift \
             Tests/main.swift -o /tmp/shion-tests 2>&1 | tee /tmp/unittests.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -eq 0 ]; then
@@ -152,6 +152,9 @@ jobs:
             -framework UIKit \
             -framework UniformTypeIdentifiers \
             -framework CryptoKit \
+            -framework PDFKit \
+            -framework Vision \
+            -framework PhotosUI \
             -Xlinker -rpath -Xlinker @executable_path/Frameworks \
             -o "$APP_DIR/ShionLocal" 2>&1 | tee /tmp/swiftc.log
           SWIFT_STATUS=${PIPESTATUS[0]}
@@ -235,6 +238,9 @@ jobs:
             -framework UIKit \
             -framework UniformTypeIdentifiers \
             -framework CryptoKit \
+            -framework PDFKit \
+            -framework Vision \
+            -framework PhotosUI \
             -Xlinker -rpath -Xlinker @executable_path/Frameworks \
             -o "$SIM_APP/ShionLocal" 2>&1 | tee /tmp/sim-swiftc.log
           SIM_STATUS=${PIPESTATUS[0]}
@@ -300,11 +306,13 @@ jobs:
 
           shoot screenshot-onboarding.png 5 -onboarding
           shoot screenshot-chat-empty.png 5 -demo
+          shoot screenshot-attachment-card.png 5 -demo -attachmentdemo
           shoot screenshot-models.png 5 -demo -models
           shoot screenshot-memory.png 5 -demo -memory
           shoot screenshot-settings.png 5 -demo -settings
           xcrun simctl ui "$UDID" appearance dark || true
           shoot screenshot-chat-dark.png 5 -demo
+          shoot screenshot-attachment-card-dark.png 5 -demo -attachmentdemo
           shoot screenshot-settings-dark.png 5 -demo -settings
           xcrun simctl ui "$UDID" appearance light || true
 
@@ -421,7 +429,7 @@ jobs:
         run: |
           set -euo pipefail
           NOTES=$(printf '%s\n\n%s\n\n%s\n\n%s' \
-            '本地汐音 1.0.1 — 修復聊天頁鍵盤無法收起：向下滑動訊息列表、點訊息區、或點鍵盤工具列的收起按鈕都能關掉鍵盤；記憶頁輸入欄位也加上同樣的收起方式，設定頁新增版本顯示。覆蓋安裝即可，模型、聊天紀錄與記憶筆記都會保留。' \
+            '本地汐音 1.0.1 — 修復聊天頁鍵盤無法收起（下滑訊息列表／點訊息區／鍵盤工具列收起鈕，記憶頁同步）；新增上傳檔案（文字檔、PDF 本機抽字、圖片 OCR 繁中+英文，附件卡顯示字數與截斷）；新增思考模式開關（思考過程可收合顯示，較慢）；模型目錄新增 Q5_K_M（約 3.14GB）與 Q6_K（約 3.53GB，高品質、較慢、長對話可能記憶體不足）。覆蓋安裝即可，模型、聊天紀錄與記憶筆記都會保留。' \
             '首次開啟請到「模型」頁下載推薦的 Qwen3.5-4B IQ4_XS（約 2.5GB，建議 Wi-Fi、預留 3GB 以上空間），下載後自動驗證 SHA-256。也可以匯入自己的 .gguf。' \
             '⚠️ unsigned IPA，需 AltStore / SideStore 側載簽名，iOS 17 以上（目標裝置 iPhone 15 Pro Max）。1.0.0 已實機確認 Q4_K_S 載入與中文聊天正常；1.0.1 的鍵盤收起已在模擬器實測，實機手感待安裝後確認。' \
             '模型：Qwen3.5-4B（Alibaba Cloud Qwen，Apache-2.0），GGUF 量化由 Unsloth 提供；推論引擎 llama.cpp v1.2.0（MIT）。')

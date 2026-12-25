@@ -4,10 +4,17 @@ import llama
 
 struct GenerationStats {
     var finalText: String
+    var thinkingText: String = 
     var interrupted: Bool
     var warning: String?
     var generatedTokens: Int
     var tokensPerSecond: Double
+}
+
+/// Cumulative streamed reply: reasoning (thinking mode only) + answer.
+struct PartialReply: Sendable {
+    var thinking: String
+    var answer: String
 }
 
 enum EngineError: LocalizedError {
@@ -156,13 +163,14 @@ actor LlamaCore {
         return String(cString: buffer)
     }
 
-    /// Run one generation. `onPartial` receives the full display text so
-    /// far (think blocks already stripped) after each token.
+    /// Run one generation. `onPartial` receives the cumulative
+    /// (thinking, answer) after each token; in non-thinking mode the
+    /// thinking part is always empty and think blocks are stripped.
     func generate(
         messages: [PromptMessage],
         settings: AppSettings,
         cancelFlag: CancelFlag,
-        onPartial: @Sendable (String) -> Void
+        onPartial: @Sendable (PartialReply) -> Void
     ) throws -> GenerationStats {
         guard let context, let vocab, let batch else {
             throw EngineError.contextFailed
@@ -170,13 +178,13 @@ actor LlamaCore {
 
         // Trim oldest history until prompt + reply fits the context.
         var working = messages
-        var promptTokens = try tokenize(ChatTemplate.buildPrompt(messages: working), vocab: vocab)
-        let budget = settings.contextLength - settings.maxReplyTokens - 16
+        var promptTokens = try tokenize(ChatTemplate.buildPrompt(messages: working, thinking: settings.thinkingEnabled), vocab: vocab)
+        let budget = settings.contextLength - settings.effectiveMaxTokens - 16
         while promptTokens.count > budget {
             // Keep system (first) and the latest user message (last).
             guard working.count > 2 else { throw EngineError.promptTooLong }
             working.remove(at: 1)
-            promptTokens = try tokenize(ChatTemplate.buildPrompt(messages: working), vocab: vocab)
+            promptTokens = try tokenize(ChatTemplate.buildPrompt(messages: working, thinking: settings.thinkingEnabled), vocab: vocab)
         }
 
         llama_memory_clear(llama_get_memory(context), true)
@@ -207,7 +215,15 @@ actor LlamaCore {
 
         // Sampler chain: top-k -> top-p -> temperature -> distribution.
         let sampler: UnsafeMutablePointer<llama_sampler>
-        if settings.temperature <= 0.01 {
+        if settings.thinkingEnabled {
+            // Qwen thinking-mode recommendation; independent of the
+            // user's non-thinking sliders so neither pollutes the other.
+            sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20))
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.95, 1))
+            llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.6))
+            llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
+        } else if settings.temperature <= 0.01 {
             sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
             llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
         } else {
@@ -222,14 +238,16 @@ actor LlamaCore {
         defer { llama_sampler_free(sampler) }
 
         var stripper = ThinkStripper()
+        var thinkParser = ThinkParser()
         var displayText = ""
+        var thinkingText = ""
         var pendingBytes: [UInt8] = []
         var generated = 0
         var interrupted = false
         var warning: String?
         let start = Date()
 
-        while generated < settings.maxReplyTokens {
+        while generated < settings.effectiveMaxTokens {
             if cancelFlag.isCancelled {
                 interrupted = true
                 break
@@ -261,14 +279,25 @@ actor LlamaCore {
             pendingBytes.append(contentsOf: pieceBytes(token: token, vocab: vocab))
             if let decoded = String(bytes: pendingBytes, encoding: .utf8) {
                 pendingBytes.removeAll()
-                let visible = stripper.feed(decoded)
-                if !visible.isEmpty {
-                    displayText += visible
-                    let truncated = ChatTemplate.truncateAtStop(displayText)
+                if settings.thinkingEnabled {
+                    let parts = thinkParser.feed(decoded)
+                    thinkingText = parts.thinking
+                    let truncated = ChatTemplate.truncateAtStop(parts.answer)
                     displayText = truncated.text
-                    onPartial(displayText)
+                    onPartial(PartialReply(thinking: thinkingText, answer: displayText))
                     if truncated.stopped {
                         break
+                    }
+                } else {
+                    let visible = stripper.feed(decoded)
+                    if !visible.isEmpty {
+                        displayText += visible
+                        let truncated = ChatTemplate.truncateAtStop(displayText)
+                        displayText = truncated.text
+                        onPartial(PartialReply(thinking: "", answer: displayText))
+                        if truncated.stopped {
+                            break
+                        }
                     }
                 }
             }
@@ -295,9 +324,21 @@ actor LlamaCore {
 
         if !pendingBytes.isEmpty {
             let tail = String(decoding: pendingBytes, as: UTF8.self)
-            displayText += stripper.feed(tail)
+            if settings.thinkingEnabled {
+                let parts = thinkParser.feed(tail)
+                thinkingText = parts.thinking
+                displayText = parts.answer
+            } else {
+                displayText += stripper.feed(tail)
+            }
         }
-        displayText += stripper.finish()
+        if settings.thinkingEnabled {
+            let parts = thinkParser.finish()
+            thinkingText = parts.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+            displayText = parts.answer
+        } else {
+            displayText += stripper.finish()
+        }
         displayText = ChatTemplate.truncateAtStop(displayText).text
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -305,6 +346,7 @@ actor LlamaCore {
         let speed = elapsed > 0 ? Double(generated) / elapsed : 0
         return GenerationStats(
             finalText: displayText,
+            thinkingText: thinkingText,
             interrupted: interrupted,
             warning: warning,
             generatedTokens: generated,
@@ -364,7 +406,7 @@ final class EngineController {
         model: InstalledModel,
         messages: [PromptMessage],
         settings: AppSettings,
-        onPartial: @MainActor (String) -> Void
+        onPartial: @MainActor (PartialReply) -> Void
     ) async throws -> GenerationStats {
         guard !isBusy else { throw EngineError.busy }
         isLoadingModel = true
@@ -401,7 +443,7 @@ final class EngineController {
             statusText = isModelLoaded ? "模型已載入：\(model.displayName)" : "模型尚未載入"
         }
 
-        let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream<PartialReply>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let core = self.core
         let cancelFlag = self.cancelFlag
         let generationTask = Task.detached {

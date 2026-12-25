@@ -12,6 +12,13 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var createdAt: Date = Date()
     /// True when generation was stopped early (user tap, background, heat).
     var interrupted: Bool = false
+    /// Attachment carried by a user message: display name plus the
+    /// extracted (already context-truncated) text. Stored only inside
+    /// this conversation; deleting the conversation deletes it too.
+    var attachmentName: String? = nil
+    var attachmentText: String? = nil
+    /// Reasoning trace when thinking mode produced one (assistant only).
+    var thinkingText: String? = nil
 }
 
 struct Conversation: Identifiable, Codable, Equatable {
@@ -55,9 +62,43 @@ struct AppSettings: Codable, Equatable {
     /// File name (inside the app's Models folder) of the chosen model.
     var selectedModelFileName: String? = nil
     var hasSeenOnboarding: Bool = false
+    /// Thinking mode: let Qwen3.5 reason in a <think> block before
+    /// answering. Slower; uses Qwen's thinking sampling (0.6/0.95/20)
+    /// instead of the sliders below, which stay untouched.
+    var thinkingEnabled: Bool = false
 
     static let contextChoices = [2048, 4096, 8192]
     static let maxReplyChoices = [256, 512, 1024]
+
+    /// Token cap for one generation. Thinking spends tokens before the
+    /// answer starts, so it gets a higher floor.
+    var effectiveMaxTokens: Int {
+        thinkingEnabled ? max(maxReplyTokens, 1024) : maxReplyTokens
+    }
+
+    // Custom decoding so settings saved by older versions (missing
+    // newer keys) still load instead of resetting everything,
+    // including the selected model.
+    enum CodingKeys: String, CodingKey {
+        case contextLength, temperature, topP, maxReplyTokens
+        case quantizeKVCache, careLevel, selectedModelFileName
+        case hasSeenOnboarding, thinkingEnabled
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        contextLength = try c.decodeIfPresent(Int.self, forKey: .contextLength) ?? 4096
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0.7
+        topP = try c.decodeIfPresent(Double.self, forKey: .topP) ?? 0.8
+        maxReplyTokens = try c.decodeIfPresent(Int.self, forKey: .maxReplyTokens) ?? 512
+        quantizeKVCache = try c.decodeIfPresent(Bool.self, forKey: .quantizeKVCache) ?? true
+        careLevel = try c.decodeIfPresent(CareLevel.self, forKey: .careLevel) ?? .gentle
+        selectedModelFileName = try c.decodeIfPresent(String.self, forKey: .selectedModelFileName)
+        hasSeenOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasSeenOnboarding) ?? false
+        thinkingEnabled = try c.decodeIfPresent(Bool.self, forKey: .thinkingEnabled) ?? false
+    }
 }
 
 /// Picks the few memory notes worth spending context on for one reply:
