@@ -25,7 +25,7 @@ permissions:
 
 env:
   LLAMA_TAG: v1.2.0
-  RELEASE_TAG: v1.0.0
+  RELEASE_TAG: v1.0.1
   VERIFY: ${{ github.event_name == 'workflow_dispatch' && inputs.verify }}
 
 jobs:
@@ -351,6 +351,38 @@ jobs:
             tap_retry $((PT_W / 8)) "$TAB_Y" "chatTab"
             sleep 2
             xcrun simctl io "$UDID" screenshot screenshot-tap-chat.png
+
+            # --- Keyboard dismiss test (1.0.1 fix): focus the chat
+            # input, screenshot the open keyboard, tap the message
+            # area, screenshot again to prove it dismissed. Then
+            # reopen and try a downward swipe (interactive dismiss).
+            echo "== Keyboard dismiss test =="
+            INPUT_Y=$((PT_H - 125))
+            tap_retry $((PT_W / 2)) "$INPUT_Y" "chatInput"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-keyboard-open.png
+            tap_retry $((PT_W / 2)) $((PT_H / 3)) "messageAreaDismiss"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-keyboard-dismissed-tap.png
+            tap_retry $((PT_W / 2)) "$INPUT_Y" "chatInputAgain"
+            sleep 2
+            axe swipe --start-x $((PT_W / 2)) --start-y $((PT_H / 3)) \
+              --end-x $((PT_W / 2)) --end-y $((PT_H * 2 / 3)) \
+              --udid "$UDID" || echo "::warning::axe swipe unavailable/refused"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-keyboard-dismissed-swipe.png
+            # Memory tab: focus the new-note field, then dismiss via
+            # the keyboard toolbar chevron (right end, above keys).
+            tap_retry $((PT_W * 5 / 8)) "$TAB_Y" "memoryTabAgain"
+            sleep 2
+            tap_retry $((PT_W / 2)) 170 "memoryInput"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-memory-keyboard-open.png
+            axe swipe --start-x $((PT_W / 2)) --start-y 300 \
+              --end-x $((PT_W / 2)) --end-y 620 \
+              --udid "$UDID" || echo "::warning::axe swipe unavailable/refused (memory)"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot screenshot-memory-keyboard-dismissed.png
           else
             echo "::error::axe install failed"
             tail -20 /tmp/axe-install.log || true
@@ -389,16 +421,16 @@ jobs:
         run: |
           set -euo pipefail
           NOTES=$(printf '%s\n\n%s\n\n%s\n\n%s' \
-            '本地汐音 1.0.0 — 在 iPhone 上以 llama.cpp（Metal）本地推論 Qwen3.5-4B，套用汐音性格與自寫短記憶。聊天、模型管理、記憶筆記、生成設定與診斷頁皆為真功能；除主動下載模型外不連網。' \
+            '本地汐音 1.0.1 — 修復聊天頁鍵盤無法收起：向下滑動訊息列表、點訊息區、或點鍵盤工具列的收起按鈕都能關掉鍵盤；記憶頁輸入欄位也加上同樣的收起方式，設定頁新增版本顯示。覆蓋安裝即可，模型、聊天紀錄與記憶筆記都會保留。' \
             '首次開啟請到「模型」頁下載推薦的 Qwen3.5-4B IQ4_XS（約 2.5GB，建議 Wi-Fi、預留 3GB 以上空間），下載後自動驗證 SHA-256。也可以匯入自己的 .gguf。' \
-            '⚠️ unsigned IPA，需 AltStore / SideStore 側載簽名，iOS 17 以上（目標裝置 iPhone 15 Pro Max）。模擬器已驗證介面、單元測試與 tiny 模型推論管線；4B 模型實機載入、速度與發熱待安裝後確認。' \
+            '⚠️ unsigned IPA，需 AltStore / SideStore 側載簽名，iOS 17 以上（目標裝置 iPhone 15 Pro Max）。1.0.0 已實機確認 Q4_K_S 載入與中文聊天正常；1.0.1 的鍵盤收起已在模擬器實測，實機手感待安裝後確認。' \
             '模型：Qwen3.5-4B（Alibaba Cloud Qwen，Apache-2.0），GGUF 量化由 Unsloth 提供；推論引擎 llama.cpp v1.2.0（MIT）。')
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" build/ShionLocal-unsigned.ipa --clobber
             gh release edit "$RELEASE_TAG" --notes "$NOTES"
           else
             gh release create "$RELEASE_TAG" build/ShionLocal-unsigned.ipa \
-              --title "本地汐音 1.0.0" --notes "$NOTES"
+              --title "本地汐音 1.0.1" --notes "$NOTES"
           fi
           shopt -s nullglob
           SHOTS=(screenshot-*.png)

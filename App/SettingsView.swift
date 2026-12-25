@@ -16,6 +16,7 @@ struct SettingsView: View {
                 diagnosticsSection
                 privacySection
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("設定")
             .onAppear { diagnosticsTick += 1 }
         }
@@ -177,9 +178,17 @@ struct SettingsView: View {
                 LicensesView()
             }
             .frame(minHeight: 44)
+            LabeledContent("版本", value: Self.appVersion)
+                .frame(minHeight: 44)
         } header: {
             Text("隱私")
         }
+    }
+
+    private static var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(short) (\(build))"
     }
 
     private func settingsBinding<T>(_ keyPath: WritableKeyPath<AppSettings, T>) -> Binding<T> {

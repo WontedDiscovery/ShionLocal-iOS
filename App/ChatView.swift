@@ -26,6 +26,7 @@ struct ChatView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 statusBar
+                Divider()
                 if let bannerMessage {
                     banner(bannerMessage)
                 }
@@ -131,7 +132,13 @@ struct ChatView: View {
                     }
                 }
                 .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 1)
+                .contentShape(Rectangle())
             }
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(
+                TapGesture().onEnded { inputFocused = false }
+            )
             .onChange(of: messages.last?.text) { _, _ in
                 if let last = messages.last {
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -216,6 +223,18 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.bar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button {
+                    inputFocused = false
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("收起鍵盤")
+            }
+        }
     }
 
     private var canSend: Bool {

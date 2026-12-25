@@ -5,6 +5,7 @@ struct MemoryView: View {
     @State private var newNote = ""
     @State private var editingNote: MemoryNote?
     @State private var editingText = ""
+    @FocusState private var newNoteFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -14,6 +15,7 @@ struct MemoryView: View {
                         TextField("想讓汐音記得的小事…", text: $newNote, axis: .vertical)
                             .lineLimit(1...3)
                             .frame(minHeight: 44)
+                            .focused($newNoteFocused)
                         Button {
                             store.addMemoryNote(newNote)
                             newNote = ""
@@ -64,6 +66,19 @@ struct MemoryView: View {
                             store.deleteMemoryNote(id: sorted[index].id)
                         }
                     }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        newNoteFocused = false
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("收起鍵盤")
                 }
             }
             .navigationTitle("記憶")
