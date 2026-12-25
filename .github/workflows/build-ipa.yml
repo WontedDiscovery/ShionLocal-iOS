@@ -289,19 +289,27 @@ jobs:
           shoot() {
             local out="$1"; local wait="$2"; shift 2
             echo "== Launching $* -> $out =="
-            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
-            xcrun simctl launch "$UDID" "$BUNDLE_ID" "$@"
-            sleep "$wait"
-            if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -qi shionlocal; then
-              echo "app process is running"
-            else
-              echo "::error::app process not running after launch $*"
-              xcrun simctl spawn "$UDID" log show --last 2m \
-                --predicate 'process == "ShionLocal"' 2>/dev/null | tail -n 80 || true
-              exit 1
-            fi
-            xcrun simctl io "$UDID" screenshot "$out"
-            echo "saved $out"
+            # Simulator launches occasionally die on the runner (run #23:
+            # settings-dark launch vanished with no crash in the log).
+            # Retry the launch before failing the gate.
+            local attempt
+            for attempt in 1 2 3; do
+              xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+              sleep 1
+              xcrun simctl launch "$UDID" "$BUNDLE_ID" "$@" || true
+              sleep "$wait"
+              if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -qi shionlocal; then
+                echo "app process is running (attempt $attempt)"
+                xcrun simctl io "$UDID" screenshot "$out"
+                echo "saved $out"
+                return 0
+              fi
+              echo "::warning::app not running after launch $* (attempt $attempt), retrying"
+            done
+            echo "::error::app process not running after launch $* (3 attempts)"
+            xcrun simctl spawn "$UDID" log show --last 2m \
+              --predicate 'process == "ShionLocal"' 2>/dev/null | tail -n 80 || true
+            exit 1
           }
 
           shoot screenshot-onboarding.png 5 -onboarding
