@@ -77,6 +77,7 @@ struct ContentView: View {
         settings.contextLength = 512
         settings.maxReplyTokens = 32
         settings.temperature = 0
+        settings.quantizeKVCache = false
         do {
             var partials = 0
             let stats = try await engine.generate(

@@ -115,7 +115,17 @@ actor LlamaCore {
         }
         ctxParams.offload_kqv = true
 
-        guard let loadedContext = llama_init_from_model(loadedModel, ctxParams) else {
+        var loadedContext = llama_init_from_model(loadedModel, ctxParams)
+        if loadedContext == nil && settings.quantizeKVCache {
+            // Quantized V cache needs flash attention; some models /
+            // backends cannot provide it. Fall back to f16 KV instead
+            // of failing the whole load.
+            ctxParams.type_k = GGML_TYPE_F16
+            ctxParams.type_v = GGML_TYPE_F16
+            ctxParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO
+            loadedContext = llama_init_from_model(loadedModel, ctxParams)
+        }
+        guard let loadedContext else {
             llama_model_free(loadedModel)
             throw EngineError.contextFailed
         }
